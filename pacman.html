@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>パックマン</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Courier New', monospace;
+    color: #fff;
+  }
+  #ui {
+    display: flex;
+    gap: 40px;
+    margin-bottom: 10px;
+    font-size: 18px;
+  }
+  #ui span { color: #ff0; }
+  canvas {
+    border: 2px solid #00f;
+    display: block;
+  }
+  #message {
+    margin-top: 12px;
+    font-size: 20px;
+    color: #ff0;
+    min-height: 28px;
+    letter-spacing: 2px;
+  }
+  #controls {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #888;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div>スコア: <span id="score">0</span></div>
+  <div>ライフ: <span id="lives">3</span></div>
+  <div>レベル: <span id="level">1</span></div>
+</div>
+<canvas id="canvas"></canvas>
+<div id="message">スペースキーでスタート</div>
+<div id="controls">矢印キー / WASD で移動</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const levelEl = document.getElementById('level');
+const messageEl = document.getElementById('message');
+
+const CELL = 20;
+const COLS = 21;
+const ROWS = 21;
+canvas.width = COLS * CELL;
+canvas.height = ROWS * CELL;
+
+// 0=通路, 1=壁, 2=エサ, 3=パワーエサ
+const BASE_MAP = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,2,2,2,2,2,2,2,2,2,1,2,2,2,2,2,2,2,2,2,1],
+  [1,3,1,1,2,1,1,1,2,1,1,1,2,1,1,1,2,1,1,3,1],
+  [1,2,1,1,2,1,1,1,2,1,1,1,2,1,1,1,2,1,1,2,1],
+  [1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+  [1,2,1,1,2,1,2,1,1,1,1,1,1,1,2,1,2,1,1,2,1],
+  [1,2,2,2,2,1,2,2,2,2,1,2,2,2,2,1,2,2,2,2,1],
+  [1,1,1,1,2,1,1,1,0,0,0,0,0,1,1,1,2,1,1,1,1],
+  [1,1,1,1,2,1,0,0,0,1,1,1,0,0,0,1,2,1,1,1,1],
+  [1,1,1,1,2,0,0,1,1,1,1,1,1,1,0,0,2,1,1,1,1],
+  [0,0,0,0,2,0,0,1,1,1,1,1,1,1,0,0,2,0,0,0,0],
+  [1,1,1,1,2,0,0,1,1,1,1,1,1,1,0,0,2,1,1,1,1],
+  [1,1,1,1,2,1,0,0,0,1,1,1,0,0,0,1,2,1,1,1,1],
+  [1,1,1,1,2,1,1,1,0,0,0,0,0,1,1,1,2,1,1,1,1],
+  [1,2,2,2,2,2,2,2,2,2,1,2,2,2,2,2,2,2,2,2,1],
+  [1,2,1,1,2,1,1,1,2,1,1,1,2,1,1,1,2,1,1,2,1],
+  [1,3,2,1,2,2,2,2,2,2,0,2,2,2,2,2,2,1,2,3,1],
+  [1,1,2,1,2,1,2,1,1,1,1,1,1,1,2,1,2,1,2,1,1],
+  [1,2,2,2,2,1,2,2,2,2,1,2,2,2,2,1,2,2,2,2,1],
+  [1,2,1,1,1,1,1,1,2,1,1,1,2,1,1,1,1,1,1,2,1],
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+];
+
+const GHOST_COLORS = ['#f00', '#f9b', '#0ff', '#fa0'];
+const GHOST_NAMES = ['Blinky', 'Pinky', 'Inky', 'Clyde'];
+
+const DIRS = {
+  ArrowUp:    { x: 0, y: -1 },
+  ArrowDown:  { x: 0, y:  1 },
+  ArrowLeft:  { x: -1, y: 0 },
+  ArrowRight: { x:  1, y: 0 },
+  w: { x: 0, y: -1 },
+  s: { x: 0, y:  1 },
+  a: { x: -1, y: 0 },
+  d: { x:  1, y: 0 },
+};
+
+let map, score, lives, level, totalDots;
+let pacman, ghosts;
+let gameState = 'waiting'; // waiting | playing | dying | won | gameover
+let powerTimer = 0;
+let animFrame = 0;
+
+function cloneMap() {
+  return BASE_MAP.map(row => [...row]);
+}
+
+function countDots(m) {
+  let n = 0;
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (m[r][c] === 2 || m[r][c] === 3) n++;
+  return n;
+}
+
+function initGame() {
+  map = cloneMap();
+  totalDots = countDots(map);
+  score = 0;
+  lives = 3;
+  level = 1;
+  updateUI();
+  resetPositions();
+}
+
+function resetPositions() {
+  pacman = {
+    x: 10, y: 16,
+    dx: 0, dy: 0,
+    nextDx: 0, nextDy: 0,
+    mouth: 0, mouthDir: 1,
+    angle: 0,
+  };
+
+  ghosts = [
+    { x: 10, y: 9,  dx: 0, dy: -1, color: GHOST_COLORS[0], scared: false, eaten: false, homeX: 10, homeY: 9  },
+    { x: 9,  y: 9,  dx: 0, dy:  1, color: GHOST_COLORS[1], scared: false, eaten: false, homeX: 9,  homeY: 9  },
+    { x: 11, y: 9,  dx: 1, dy:  0, color: GHOST_COLORS[2], scared: false, eaten: false, homeX: 11, homeY: 9  },
+    { x: 10, y: 10, dx: -1,dy:  0, color: GHOST_COLORS[3], scared: false, eaten: false, homeX: 10, homeY: 10 },
+  ];
+}
+
+function updateUI() {
+  scoreEl.textContent = score;
+  livesEl.textContent = lives;
+  levelEl.textContent = level;
+}
+
+function isWalkable(x, y, forGhost = false) {
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return false;
+  const cell = map[y][x];
+  if (forGhost) return cell !== 1;
+  return cell !== 1;
+}
+
+function wrapX(x) {
+  if (x < 0) return COLS - 1;
+  if (x >= COLS) return 0;
+  return x;
+}
+
+let tickCount = 0;
+const PACMAN_SPEED = 8;
+const GHOST_SPEED = 10;
+
+function tick() {
+  if (gameState !== 'playing') return;
+  tickCount++;
+
+  // パックマン移動
+  if (tickCount % PACMAN_SPEED === 0) {
+    movePacman();
+  }
+
+  // ゴースト移動
+  if (tickCount % GHOST_SPEED === 0) {
+    ghosts.forEach(g => moveGhost(g));
+  }
+
+  // パワーエサタイマー
+  if (powerTimer > 0) {
+    powerTimer--;
+    if (powerTimer === 0) {
+      ghosts.forEach(g => { g.scared = false; g.eaten = false; });
+    }
+  }
+
+  // 衝突判定
+  checkCollisions();
+
+  // 全エサ取得チェック
+  if (countDots(map) === 0) {
+    levelUp();
+  }
+}
+
+function movePacman() {
+  // 次の方向が有効なら切り替え
+  const nx = pacman.x + pacman.nextDx;
+  const ny = pacman.y + pacman.nextDy;
+  if ((pacman.nextDx !== 0 || pacman.nextDy !== 0) && isWalkable(wrapX(nx), ny)) {
+    pacman.dx = pacman.nextDx;
+    pacman.dy = pacman.nextDy;
+  }
+
+  const newX = wrapX(pacman.x + pacman.dx);
+  const newY = pacman.y + pacman.dy;
+  if (isWalkable(newX, newY)) {
+    pacman.x = newX;
+    pacman.y = newY;
+  }
+
+  // エサを食べる
+  const cell = map[pacman.y][pacman.x];
+  if (cell === 2) {
+    map[pacman.y][pacman.x] = 0;
+    score += 10;
+    updateUI();
+  } else if (cell === 3) {
+    map[pacman.y][pacman.x] = 0;
+    score += 50;
+    powerTimer = 200;
+    ghosts.forEach(g => { g.scared = true; g.eaten = false; });
+    updateUI();
+  }
+
+  // 口アニメ
+  pacman.mouth += 0.3 * pacman.mouthDir;
+  if (pacman.mouth >= 1) pacman.mouthDir = -1;
+  if (pacman.mouth <= 0) pacman.mouthDir = 1;
+}
+
+function moveGhost(g) {
+  if (g.eaten) {
+    // ゴーストハウスへ戻る
+    const tx = g.homeX, ty = g.homeY;
+    const options = getPossibleDirs(g.x, g.y, g.dx, g.dy, true);
+    if (options.length === 0) return;
+    let best = options[0];
+    let bestDist = Infinity;
+    for (const o of options) {
+      const d = Math.abs(g.x + o.x - tx) + Math.abs(g.y + o.y - ty);
+      if (d < bestDist) { bestDist = d; best = o; }
+    }
+    g.dx = best.x; g.dy = best.y;
+    g.x = wrapX(g.x + g.dx); g.y += g.dy;
+    if (g.x === tx && g.y === ty) { g.scared = false; g.eaten = false; }
+    return;
+  }
+
+  const options = getPossibleDirs(g.x, g.y, g.dx, g.dy, true);
+  if (options.length === 0) return;
+
+  let chosen;
+  if (g.scared) {
+    // ランダム移動
+    chosen = options[Math.floor(Math.random() * options.length)];
+  } else {
+    // パックマンを追いかける（簡易AI）
+    let best = options[0];
+    let bestDist = Infinity;
+    for (const o of options) {
+      const nx = wrapX(g.x + o.x), ny = g.y + o.y;
+      const d = Math.abs(nx - pacman.x) + Math.abs(ny - pacman.y);
+      if (d < bestDist) { bestDist = d; best = o; }
+    }
+    chosen = best;
+  }
+  g.dx = chosen.x; g.dy = chosen.y;
+  g.x = wrapX(g.x + g.dx);
+  g.y += g.dy;
+}
+
+function getPossibleDirs(x, y, dx, dy, forGhost) {
+  const candidates = [
+    { x:  0, y: -1 },
+    { x:  0, y:  1 },
+    { x: -1, y:  0 },
+    { x:  1, y:  0 },
+  ];
+  return candidates.filter(d => {
+    if (d.x === -dx && d.y === -dy) return false; // 逆戻り禁止
+    const nx = wrapX(x + d.x), ny = y + d.y;
+    return isWalkable(nx, ny, forGhost);
+  });
+}
+
+function checkCollisions() {
+  for (const g of ghosts) {
+    if (g.x === pacman.x && g.y === pacman.y) {
+      if (g.scared && !g.eaten) {
+        g.eaten = true;
+        score += 200;
+        updateUI();
+      } else if (!g.scared && !g.eaten) {
+        pacmanDie();
+        return;
+      }
+    }
+  }
+}
+
+function pacmanDie() {
+  gameState = 'dying';
+  lives--;
+  updateUI();
+  messageEl.textContent = 'やられた！';
+  setTimeout(() => {
+    if (lives <= 0) {
+      gameState = 'gameover';
+      messageEl.textContent = 'ゲームオーバー　スペースキーでリスタート';
+    } else {
+      resetPositions();
+      powerTimer = 0;
+      gameState = 'playing';
+      messageEl.textContent = '';
+    }
+  }, 1500);
+}
+
+function levelUp() {
+  level++;
+  updateUI();
+  gameState = 'won';
+  messageEl.textContent = `レベル ${level}！`;
+  setTimeout(() => {
+    map = cloneMap();
+    resetPositions();
+    powerTimer = 0;
+    gameState = 'playing';
+    messageEl.textContent = '';
+  }, 2000);
+}
+
+// --- 描画 ---
+function draw() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  drawMap();
+  drawPacman();
+  drawGhosts();
+}
+
+function drawMap() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const cell = map[r][c];
+      const px = c * CELL, py = r * CELL;
+      if (cell === 1) {
+        ctx.fillStyle = '#00c';
+        ctx.fillRect(px, py, CELL, CELL);
+        ctx.strokeStyle = '#44f';
+        ctx.strokeRect(px + 1, py + 1, CELL - 2, CELL - 2);
+      } else if (cell === 2) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(px + CELL / 2, py + CELL / 2, 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (cell === 3) {
+        const pulse = 0.7 + 0.3 * Math.sin(animFrame * 0.15);
+        ctx.fillStyle = `rgba(255, 255, 100, ${pulse})`;
+        ctx.beginPath();
+        ctx.arc(px + CELL / 2, py + CELL / 2, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+}
+
+function drawPacman() {
+  const px = pacman.x * CELL + CELL / 2;
+  const py = pacman.y * CELL + CELL / 2;
+  const r = CELL / 2 - 1;
+  const mouth = pacman.mouth * 0.35;
+
+  let baseAngle = 0;
+  if (pacman.dx === 1)  baseAngle = 0;
+  if (pacman.dx === -1) baseAngle = Math.PI;
+  if (pacman.dy === -1) baseAngle = -Math.PI / 2;
+  if (pacman.dy === 1)  baseAngle = Math.PI / 2;
+
+  ctx.fillStyle = '#ff0';
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.arc(px, py, r, baseAngle + mouth, baseAngle + Math.PI * 2 - mouth);
+  ctx.closePath();
+  ctx.fill();
+
+  // 目
+  const eyeX = px + Math.cos(baseAngle - Math.PI / 4) * r * 0.5;
+  const eyeY = py + Math.sin(baseAngle - Math.PI / 4) * r * 0.5;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(eyeX, eyeY, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawGhosts() {
+  for (const g of ghosts) {
+    const px = g.x * CELL + CELL / 2;
+    const py = g.y * CELL + CELL / 2;
+    const r = CELL / 2 - 1;
+
+    let color = g.color;
+    if (g.eaten) {
+      // 目だけ描画
+      drawGhostEyes(px, py, r);
+      continue;
+    }
+    if (g.scared) {
+      color = powerTimer < 60 && Math.floor(animFrame / 8) % 2 === 0 ? '#fff' : '#00f';
+    }
+
+    ctx.fillStyle = color;
+    // 胴体
+    ctx.beginPath();
+    ctx.arc(px, py - r * 0.1, r, Math.PI, 0);
+    // 下部ギザギザ
+    const bottom = py + r;
+    const top = py - r * 0.1 + r;
+    const seg = (r * 2) / 3;
+    ctx.lineTo(px + r, bottom);
+    ctx.lineTo(px + r - seg / 2, bottom - 4);
+    ctx.lineTo(px + r - seg, bottom);
+    ctx.lineTo(px + r - seg - seg / 2, bottom - 4);
+    ctx.lineTo(px + r - seg * 2, bottom);
+    ctx.lineTo(px - r, bottom);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!g.scared) drawGhostEyes(px, py, r);
+  }
+}
+
+function drawGhostEyes(px, py, r) {
+  const eyeOffsets = [[-r * 0.35, -r * 0.2], [r * 0.35, -r * 0.2]];
+  for (const [ox, oy] of eyeOffsets) {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(px + ox, py + oy, r * 0.25, r * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#00f';
+    ctx.beginPath();
+    ctx.arc(px + ox + 1, py + oy + 1, r * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// --- メインループ ---
+function gameLoop() {
+  animFrame++;
+  tick();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// --- 入力 ---
+document.addEventListener('keydown', e => {
+  if (e.key === ' ') {
+    if (gameState === 'waiting' || gameState === 'gameover') {
+      initGame();
+      gameState = 'playing';
+      messageEl.textContent = '';
+    }
+    return;
+  }
+  const dir = DIRS[e.key];
+  if (dir) {
+    pacman.nextDx = dir.x;
+    pacman.nextDy = dir.y;
+    e.preventDefault();
+  }
+});
+
+// --- タッチ / スワイプ対応 ---
+let touchStart = null;
+canvas.addEventListener('touchstart', e => {
+  touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  if (gameState === 'waiting' || gameState === 'gameover') {
+    initGame();
+    gameState = 'playing';
+    messageEl.textContent = '';
+  }
+});
+canvas.addEventListener('touchend', e => {
+  if (!touchStart) return;
+  const dx = e.changedTouches[0].clientX - touchStart.x;
+  const dy = e.changedTouches[0].clientY - touchStart.y;
+  touchStart = null;
+  if (Math.abs(dx) > Math.abs(dy)) {
+    pacman.nextDx = dx > 0 ? 1 : -1;
+    pacman.nextDy = 0;
+  } else {
+    pacman.nextDx = 0;
+    pacman.nextDy = dy > 0 ? 1 : -1;
+  }
+});
+
+// 起動
+draw();
+gameLoop();
+</script>
+</body>
+</html>
